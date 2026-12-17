@@ -621,13 +621,34 @@
             return filteredData;
         }
 
+        /**
+         * Giải Ekiden: ưu tiên RACE_SCRIPT.race_mode ("ekiden"), nếu không có thì dựa vào tên giải.
+         */
+        function isEkidenEvent(eventData, nameHint) {
+            const mode = String((eventData && eventData.RACE_SCRIPT && eventData.RACE_SCRIPT.race_mode) || '')
+                .trim().toLowerCase();
+            if (mode) return mode === 'ekiden';
+            return /ekiden/i.test(String(nameHint || ''));
+        }
+
+        /** Tên cột/bộ lọc cho field `age`: Ekiden dùng field này để lưu tên đội. */
+        let ageColumnLabel = 'Nhóm tuổi';
+
+        /** Giá trị `age` trong RTDB không phải nhóm tuổi thật (Overall / All / N/A / Team). */
+        const NON_AGE_GROUP_VALUES = ['overall', 'all', 'n/a', 'na', 'team', '-'];
+
+        function isMeaningfulAgeGroup(value) {
+            const s = String(value == null ? '' : value).trim();
+            return s !== '' && !NON_AGE_GROUP_VALUES.includes(s.toLowerCase());
+        }
+
         function collectUniqueAgeGroups(metadata) {
             const set = new Set();
             if (!metadata || !Array.isArray(metadata)) return [];
             metadata.forEach(item => {
                 const a = item && item.athlete && item.athlete.age != null
                     ? String(item.athlete.age).trim() : '';
-                if (a) set.add(a);
+                if (isMeaningfulAgeGroup(a)) set.add(a);
             });
             return Array.from(set).sort((a, b) => a.localeCompare(b, 'vi'));
         }
@@ -640,7 +661,8 @@
             if (data[0]) {
                 data[0].forEach((cell, index) => {
                     const cellStr = String(cell || '').trim().toLowerCase();
-                    if (cellStr === 'nhóm tuổi' || cellStr === 'age' || cellStr.includes('tuổi')) {
+                    if (cellStr === ageColumnLabel.toLowerCase() || cellStr === 'nhóm tuổi' || cellStr === 'đội'
+                        || cellStr === 'age' || cellStr.includes('tuổi')) {
                         ageIndex = index;
                     }
                 });
@@ -676,7 +698,7 @@
             wrap.className = 'age-filter-wrap';
             const label = document.createElement('span');
             label.className = 'age-filter-label';
-            label.textContent = 'Nhóm tuổi';
+            label.textContent = ageColumnLabel;
             const tabs = document.createElement('div');
             tabs.className = 'sub-tabs age-sub-tabs';
             const cur = getAgeFilter(namespace);
@@ -714,6 +736,10 @@
 
         function refreshEkidenRace3Tables() {
             const src = window.tableSources.ekiden3;
+            if (src && src.ekiden) {
+                renderEkidenIndividualTables(src.legs, getAgeFilter('ekiden3'));
+                return;
+            }
             if (!src || !src.data) return;
             const age = getAgeFilter('ekiden3');
             const cpDist = src.cpDistancesCumulative || {};
@@ -864,9 +890,10 @@
             
             // Columns to show in main view
             const columnsToShow = ['BIB', 'Bib', 'bib', 'Name', 'name', 'NAME', 'Gen', 'gen', 'GEN', 'Gender', 'gender',
-                                   'Nhóm tuổi', 'nhóm tuổi', 'NHÓM TUỔI',
+                                   'Nhóm tuổi', 'nhóm tuổi', 'NHÓM TUỔI', 'Đội', 'đội', 'ĐỘI',
                                    'Distance', 'distance', 'DISTANCE', 'START', 'Start', 'start', 
-                                   'CP1', 'cp1', 'CP2', 'cp2', 'CP3', 'cp3', 
+                                   'CP1', 'cp1', 'CP2', 'cp2', 'CP3', 'cp3', 'CP4', 'cp4', 'CP5', 'cp5',
+                                   'CP6', 'cp6', 'CP7', 'cp7', 'CP8', 'cp8', 
                                    'FINISH', 'Finish', 'finish', 
                                    'Chip Time', 'ChipTime', 'chiptime', 'CHIPTIME', 'Chip time'];
             
@@ -1471,7 +1498,7 @@
             };
         }
 
-        /** Quét RTDB: legacy {event}/... hoặc iOS {uid}/{event}/... */
+        /** Quét RTDB: {raceUid}/... ở root (hoặc legacy {uid}/{event}/...) */
         async function discoverEvents() {
             const rootRef = window.firebaseRef(window.firebaseDatabase, '/');
             const snapshot = await window.firebaseGet(rootRef);
@@ -1775,6 +1802,10 @@
             const eventData = firebaseData[eventKey];
             const athletes = eventData.Athletes || {};
             
+            // Ekiden: field `age` lưu tên đội → cột/bộ lọc gọi là "Đội"
+            const eventNameHint = (eventData.RACE_CONFIG && eventData.RACE_CONFIG.event_name) || eventKey;
+            ageColumnLabel = isEkidenEvent(eventData, eventNameHint) ? 'Đội' : 'Nhóm tuổi';
+            
             console.log('convertFirebaseDataToArray - Athletes count:', Object.keys(athletes).length);
             
             // First, collect all unique distances from athletes to know how many distances we have
@@ -1823,8 +1854,8 @@
             // If no checkpoint data: show only athlete list (BIB, Name, Gen, Nhóm tuổi, Distance)
             // If has checkpoint data: full results (..., Nhóm tuổi, Distance, Checkpoints, Chip Time)
             const header = hasCheckpointData 
-                ? ['BIB', 'Name', 'Gen', 'Nhóm tuổi', 'Distance', ...availableCheckpoints, 'Chip Time']
-                : ['BIB', 'Name', 'Gen', 'Nhóm tuổi', 'Distance'];
+                ? ['BIB', 'Name', 'Gen', ageColumnLabel, 'Distance', ...availableCheckpoints, 'Chip Time']
+                : ['BIB', 'Name', 'Gen', ageColumnLabel, 'Distance'];
             
             // Parse RACE_CONFIG.start_time để dùng làm START khi VĐV có checkpoint khác nhưng không có START
             const raceConfig = eventData.RACE_CONFIG || {};
@@ -1845,8 +1876,10 @@
                     // HAS CHECKPOINT DATA: Show full results with checkpoint times
                     // Get times for this athlete
                     const times = {};
+                    // Key trong Athletes có thể là tagId hoặc bib → ưu tiên field tagId để tra checkpoint
+                    const readTagId = String(athlete.tagId || tagId).trim();
                     availableCheckpoints.forEach(cp => {
-                        const lines = checkpointData[cp][tagId]?.lines || {};
+                        const lines = (checkpointData[cp][readTagId] || checkpointData[cp][tagId])?.lines || {};
                         if (cp === 'START') {
                             times[cp] = resolveStartTime(lines, raceStartTime);
                         } else {
@@ -1867,7 +1900,7 @@
                     const finishTime = times['FINISH'];
                     const chipTime = calculateTimeDifference(startTime, finishTime);
                     
-                    const ageGroupVal = athlete.age != null ? String(athlete.age).trim() : '';
+                    const ageGroupVal = isMeaningfulAgeGroup(athlete.age) ? String(athlete.age).trim() : '';
                     // Create row with checkpoint data and chip time
                     const row = [
                         athlete.bib || '',
@@ -1889,7 +1922,7 @@
                     });
                 } else {
                     // NO CHECKPOINT DATA: Show only athlete list from Athletes node
-                    const ageGroupVal = athlete.age != null ? String(athlete.age).trim() : '';
+                    const ageGroupVal = isMeaningfulAgeGroup(athlete.age) ? String(athlete.age).trim() : '';
                     const row = [
                         athlete.bib || '',
                         athlete.name || '',
@@ -1955,7 +1988,7 @@
                     const distance = String(athlete.distance || '').trim();
                     const distanceKey = distance || 'All';
                     
-                    const ageGroupVal = athlete.age != null ? String(athlete.age).trim() : '';
+                    const ageGroupVal = isMeaningfulAgeGroup(athlete.age) ? String(athlete.age).trim() : '';
                     const row = [
                         athlete.bib || '',
                         athlete.name || '',
@@ -2079,49 +2112,44 @@
         }
 
         // Function to setup tabs based on event_name
-        function setupTabsBasedOnEventName(eventName) {
+        function setupTabsBasedOnEventName(isEkiden) {
             const mainTabs = document.getElementById('main-tabs');
             if (!mainTabs) return;
             
-            const isEkiden = eventName && (eventName.includes('EKIDEN') || eventName.includes('Ekiden'));
+            const race14 = document.getElementById('race-14');
+            const race3 = document.getElementById('race-3');
+            const distanceContainer = document.getElementById('distance-tabs-container');
             
             if (isEkiden) {
-                // EKIDEN mode: TEAM and Cá Nhân
+                // EKIDEN mode: TEAM (cự ly dài) và Cá Nhân (cự ly ngắn)
                 mainTabs.innerHTML = `
                     <button class="tab-button active" onclick="showTab('race-14')">TEAM</button>
                     <button class="tab-button" onclick="showTab('race-3')">Cá Nhân</button>
                 `;
                 
-                // Show EKIDEN tabs, hide distance tabs
-                document.getElementById('race-14').style.display = 'block';
-                document.getElementById('race-14').classList.add('active');
-                document.getElementById('race-3').style.display = 'block';
-                document.getElementById('distance-14').style.display = 'none';
-                document.getElementById('distance-3').style.display = 'none';
+                if (distanceContainer) distanceContainer.innerHTML = '';
+                if (race14) {
+                    race14.style.display = 'block';
+                    race14.classList.add('active');
+                }
+                if (race3) {
+                    race3.style.display = 'none';
+                    race3.classList.remove('active');
+                }
             } else {
-                // Distance mode: 14.4KM and 3.6KM with sub-tabs
-                mainTabs.innerHTML = `
-                    <button class="tab-button active" onclick="showTab('distance-14')">14.4KM</button>
-                    <button class="tab-button" onclick="showTab('distance-3')">3.6KM</button>
-                `;
-                
-                // Distance mode: tabs will be created dynamically based on data
-                // This will be handled in loadDataFromFirebase after data is loaded
-                // Hide EKIDEN tabs
-                const race14 = document.getElementById('race-14');
-                const race3 = document.getElementById('race-3');
+                // Distance mode: tab cự ly sẽ được tạo động trong createDistanceTabs()
+                mainTabs.innerHTML = '';
                 if (race14) race14.style.display = 'none';
                 if (race3) race3.style.display = 'none';
             }
         }
 
         // Function to update race name in UI (displayName = tiêu đề, eventKeyForLogic = phân loại EKIDEN/tab)
-        function updateRaceName(displayName, eventKeyForLogic) {
-            console.log('updateRaceName called with:', displayName, eventKeyForLogic);
+        function updateRaceName(displayName, eventKeyForLogic, isEkiden, resetTabs = true) {
+            console.log('updateRaceName called with:', displayName, eventKeyForLogic, 'ekiden:', isEkiden);
             
             if (displayName && typeof displayName === 'string' && displayName.trim()) {
                 const titleText = displayName.trim();
-                const logicKey = (eventKeyForLogic && String(eventKeyForLogic).trim()) ? eventKeyForLogic : titleText;
                 
                 document.title = `Kết quả ${titleText}`;
                 
@@ -2134,8 +2162,440 @@
                     }
                 };
                 updateHeader();
-                setupTabsBasedOnEventName(logicKey);
+                if (resetTabs) setupTabsBasedOnEventName(!!isEkiden);
             }
+        }
+
+        // ===================== EKIDEN (port của EkidenCalculator.java) =====================
+        // Mỗi đội có MỘT chip gậy (BIB "team-T"); VĐV chạy có BIB "team-A", "team-B"…
+        // Các lượt đọc chip gậy (EKIDEN/{tag}/lines) được gom thành lượt qua cổng (khoảng cách > 120s = lượt mới):
+        // slot 0 = START, slot 1…N-1 = đổi gậy (CP1…), slot N = FINISH. Lượt k = slot k − slot k-1.
+        const EKIDEN_CLUSTER_GAP_MS = 120000;
+        const EKIDEN_START_TOLERANCE_MS = 120000;
+        const EKIDEN_ALPHABET = 'ABCDEFGHIJ';
+
+        function ekEsc(s) {
+            return String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;')
+                .replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+        }
+
+        function ekClampRunners(n) {
+            const v = parseInt(n, 10);
+            if (isNaN(v)) return 4;
+            return Math.min(10, Math.max(2, v));
+        }
+
+        /** `12-A` → ['12', 'A']; không hợp lệ → [bib, '']. */
+        function ekSplitBib(bib, runners) {
+            const t = String(bib == null ? '' : bib).trim();
+            const dash = t.lastIndexOf('-');
+            if (dash <= 0 || dash >= t.length - 1) return [t, ''];
+            const team = t.substring(0, dash).trim();
+            const role = t.substring(dash + 1).trim().toUpperCase();
+            const idx = role.length === 1 ? EKIDEN_ALPHABET.indexOf(role) : -1;
+            const validRole = role === 'T' || (idx >= 0 && idx < ekClampRunners(runners));
+            if (!team || !validRole) return [t, ''];
+            return [team, role];
+        }
+
+        function ekClusters(reads) {
+            const sorted = (reads || []).slice().sort((a, b) => a - b);
+            const out = [];
+            sorted.forEach(t => {
+                if (out.length) {
+                    const last = out[out.length - 1];
+                    if (t - last[last.length - 1] <= EKIDEN_CLUSTER_GAP_MS) {
+                        last.push(t);
+                        return;
+                    }
+                }
+                out.push([t]);
+            });
+            return out;
+        }
+
+        function ekMaxOf(arr) {
+            return arr.reduce((m, v) => (v > m ? v : m), -Infinity);
+        }
+
+        function ekBuildTeam(teamId, members, baton, readsIn, letters, raceStartMs, fixesIn) {
+            const n = letters.length;
+            const reads = readsIn || [];
+            const fixes = {};
+            if (fixesIn) {
+                Object.keys(fixesIn).forEach(k => {
+                    const slot = parseInt(k, 10);
+                    if (!isNaN(slot) && slot >= 0 && slot <= n && fixesIn[k]) fixes[slot] = fixesIn[k];
+                });
+            }
+
+            let startIsPass = false;
+            let startFromReads = null;
+            let cl;
+            if (raceStartMs != null) {
+                // START: mọi lượt đọc đến START + 120s thuộc lượt xuất phát; lấy muộn nhất nhưng không sớm hơn start_time.
+                const startReads = [];
+                const rest = [];
+                reads.forEach(t => {
+                    if (t <= raceStartMs + EKIDEN_START_TOLERANCE_MS) startReads.push(t);
+                    else rest.push(t);
+                });
+                if (startReads.length) {
+                    startIsPass = true;
+                    startFromReads = Math.max(ekMaxOf(startReads), raceStartMs);
+                }
+                cl = ekClusters(rest);
+            } else {
+                cl = ekClusters(reads);
+                if (cl.length) startIsPass = cl.length >= n + 1;
+            }
+
+            const ev = new Array(n + 1).fill(null);
+            let idx = 0;
+            if (raceStartMs != null) {
+                ev[0] = startFromReads != null ? startFromReads : raceStartMs;
+            } else if (startIsPass) {
+                const first = cl[0];
+                ev[0] = first[first.length - 1];
+                idx = 1;
+            }
+            let next = idx;
+            for (let slot = 1; slot <= n; slot++) {
+                if (fixes[slot]) continue;
+                if (next < cl.length) {
+                    ev[slot] = cl[next][0];
+                    next++;
+                }
+            }
+            const extra = Math.max(cl.length - next, 0);
+            Object.keys(fixes).forEach(k => { ev[parseInt(k, 10)] = fixes[k].timeMs; });
+            const fixCount = Object.keys(fixes).length;
+            const hasData = reads.length > 0 || fixCount > 0;
+
+            const team = {
+                teamId,
+                batonBib: baton ? baton.bib : teamId + '-T',
+                teamName: baton ? baton.name : '',
+                gen: baton ? baton.gen : '',
+                distance: baton ? baton.distance : '',
+                readCount: reads.length,
+                expectedLegs: n,
+                events: ev,
+                fixes,
+                legs: [],
+                completedLegs: 0,
+                startMs: ev[0],
+                finishMs: null,
+                totalMs: null,
+                lastEventMs: null,
+                rank: 0,
+                note: ''
+            };
+
+            for (let i = 1; i <= n; i++) {
+                const role = letters[i - 1];
+                const member = (members.find(m => m.role === role) || {}).athlete || null;
+                const s = ev[i - 1];
+                const e = ev[i];
+                let laterKnown = false;
+                for (let k = i + 1; k <= n; k++) {
+                    if (ev[k] != null) { laterKnown = true; break; }
+                }
+                const leg = {
+                    teamId,
+                    teamName: team.teamName,
+                    index: i,
+                    role,
+                    bib: member ? member.bib : teamId + '-' + role,
+                    name: member ? member.name : '',
+                    gen: member ? member.gen : '',
+                    distance: member ? member.distance : '',
+                    startMs: s,
+                    endMs: e,
+                    durationMs: (s != null && e != null && e - s >= 0) ? e - s : null,
+                    running: hasData && s != null && e == null && !laterKnown,
+                    manual: !!(fixes[i - 1] || fixes[i])
+                };
+                if (leg.durationMs != null) team.completedLegs++;
+                if (member) team.legs.push(leg); // chỉ hiện VĐV có trong danh sách (giờ vẫn tính vào tổng đội)
+            }
+
+            if (ev[0] != null && ev[n] != null && ev[n] - ev[0] >= 0) {
+                team.totalMs = ev[n] - ev[0];
+                team.finishMs = ev[n];
+            }
+            for (let i = n; i >= 0; i--) {
+                if (ev[i] != null) { team.lastEventMs = ev[i]; break; }
+            }
+
+            const notes = [];
+            if (!hasData) notes.push('Chưa có giờ');
+            if (extra > 0) notes.push('Dư ' + extra + ' lượt đọc sau FINISH');
+            if (!startIsPass && raceStartMs == null && reads.length && !fixes[0]) notes.push('Thiếu giờ START');
+            if (fixCount > 0) notes.push('Sửa tay ' + fixCount + ' mốc');
+            team.note = notes.join(' · ');
+            return team;
+        }
+
+        function ekRank(teams) {
+            const finished = teams.filter(t => t.totalMs != null);
+            const rest = teams.filter(t => t.totalMs == null);
+            finished.sort((a, b) => a.totalMs - b.totalMs);
+            let prev = null;
+            let prevRank = 0;
+            finished.forEach((t, i) => {
+                if (prev !== null && prev === t.totalMs) {
+                    t.rank = prevRank;
+                } else {
+                    t.rank = i + 1;
+                    prevRank = t.rank;
+                }
+                prev = t.totalMs;
+            });
+            rest.sort((a, b) => {
+                if (a.completedLegs !== b.completedLegs) return b.completedLegs - a.completedLegs;
+                if (a.lastEventMs != null && b.lastEventMs != null && a.lastEventMs !== b.lastEventMs) {
+                    return a.lastEventMs - b.lastEventMs;
+                }
+                if (a.lastEventMs != null && b.lastEventMs == null) return -1;
+                if (a.lastEventMs == null && b.lastEventMs != null) return 1;
+                return a.teamId.toLowerCase().localeCompare(b.teamId.toLowerCase());
+            });
+            return finished.concat(rest);
+        }
+
+        /** Tính kết quả Ekiden từ node giải: Athletes + EKIDEN (lượt đọc gậy) + EKIDEN_FIX + RACE_SCRIPT + RACE_CONFIG. */
+        function computeEkidenFromFirebase(fd) {
+            const script = fd.RACE_SCRIPT || {};
+            const runners = ekClampRunners(script.ekiden_runners != null ? script.ekiden_runners : 4);
+            const letters = [];
+            for (let i = 0; i < runners; i++) letters.push(EKIDEN_ALPHABET.charAt(i));
+
+            const startDate = parseFirebaseDateTime(fd.RACE_CONFIG && fd.RACE_CONFIG.start_time);
+            const raceStartMs = startDate && !isNaN(startDate.getTime()) ? startDate.getTime() : null;
+
+            const reads = {};
+            const rawReads = fd.EKIDEN || {};
+            Object.keys(rawReads).forEach(key => {
+                const lines = rawReads[key] && rawReads[key].lines;
+                const list = [];
+                if (lines && typeof lines === 'object') {
+                    Object.values(lines).forEach(raw => {
+                        const parsed = parseResultLine(raw);
+                        if (!parsed) return;
+                        const d = parseFirebaseDateTime(parsed.timestampRaw);
+                        if (d && !isNaN(d.getTime())) list.push(d.getTime());
+                    });
+                }
+                reads[key] = list;
+            });
+
+            const fixesByTeam = {};
+            const rawFixes = fd.EKIDEN_FIX || {};
+            Object.keys(rawFixes).forEach(teamKey => {
+                const slots = {};
+                const teamNode = rawFixes[teamKey] || {};
+                Object.keys(teamNode).forEach(slotKey => {
+                    const slot = parseInt(slotKey, 10);
+                    const node = teamNode[slotKey] || {};
+                    const d = parseFirebaseDateTime(node.time);
+                    if (isNaN(slot) || !d || isNaN(d.getTime())) return;
+                    slots[slot] = { timeMs: d.getTime(), by: node.by || '', at: node.at || '' };
+                });
+                if (Object.keys(slots).length) fixesByTeam[teamKey] = slots;
+            });
+
+            // Gom VĐV theo đội (giữ thứ tự xuất hiện)
+            const teamOrder = [];
+            const teamMembers = {};
+            const athletes = fd.Athletes || {};
+            Object.keys(athletes).forEach(key => {
+                const a = athletes[key];
+                if (!a || !String(key).trim()) return;
+                const tagField = String(a.tagId || '').trim();
+                const alt = tagField ? firebaseKeySanitize(tagField) : '';
+                let readKey = key;
+                if (!(key in reads) && alt && (alt in reads)) readKey = alt;
+                const athlete = {
+                    bib: String(a.bib || '').trim(),
+                    name: String(a.name || '').trim(),
+                    gen: String(a.gen || '').trim(),
+                    distance: String(a.distance || '').trim(),
+                    readKey
+                };
+                const parts = ekSplitBib(athlete.bib, runners);
+                if (!parts[1]) return;
+                if (!teamMembers[parts[0]]) {
+                    teamMembers[parts[0]] = [];
+                    teamOrder.push(parts[0]);
+                }
+                teamMembers[parts[0]].push({ role: parts[1], athlete });
+            });
+
+            const teams = [];
+            teamOrder.forEach(teamId => {
+                const members = teamMembers[teamId];
+                const batonMember = members.find(m => m.role === 'T');
+                if (!batonMember) return; // đội luôn có dòng gậy -T
+                const baton = batonMember.athlete;
+                teams.push(ekBuildTeam(teamId, members, baton, reads[baton.readKey],
+                    letters, raceStartMs, fixesByTeam[firebaseKeySanitize(teamId)]));
+            });
+
+            return { teams: ekRank(teams), runners };
+        }
+
+        function ekClock(ms) {
+            return ms == null ? '' : formatTime(new Date(ms));
+        }
+
+        function ekDuration(ms) {
+            return ms == null ? '' : formatDurationMillis(ms);
+        }
+
+        function ekLegPace(leg) {
+            if (leg.durationMs == null) return '';
+            return calculatePace(leg.durationMs / 1000, parseDistance(leg.distance));
+        }
+
+        function ekGenderMatches(gen, filter) {
+            if (filter === 'Overall') return true;
+            const g = String(gen || '').trim().toLowerCase();
+            if (filter === 'Female') return g === 'female' || g === 'f' || g === 'nữ';
+            if (filter === 'Male') return g === 'male' || g === 'm' || g === 'nam';
+            return true;
+        }
+
+        function ekBuildTable(headers, rowsHtml) {
+            const head = headers.map(h => `<th>${ekEsc(h)}</th>`).join('');
+            return `<table><thead><tr>${head}</tr></thead><tbody>${rowsHtml}</tbody></table>`;
+        }
+
+        function ekBuildTeamTable(ek) {
+            const teams = ek.teams;
+            if (!teams.length) {
+                return '<p style="text-align: center; padding: 20px;">Không có dữ liệu</p>';
+            }
+            const n = ek.runners;
+            const cpHeaders = [];
+            for (let i = 1; i < n; i++) cpHeaders.push('CP' + i);
+            const headers = ['Xếp hạng', 'BIB', 'Đội', 'Distance', 'START', ...cpHeaders, 'FINISH', 'Chip Time', 'Lượt'];
+
+            let rows = '';
+            teams.forEach((t, i) => {
+                const detailId = `detail-table-14-${i}`;
+                const cells = [
+                    t.rank > 0 ? t.rank : '-',
+                    t.teamId,
+                    t.teamName || '',
+                    t.distance || '',
+                    ekClock(t.events[0])
+                ];
+                for (let s = 1; s < n; s++) cells.push(ekClock(t.events[s]));
+                cells.push(ekClock(t.events[n]));
+                cells.push(ekDuration(t.totalMs));
+                cells.push(`${t.completedLegs}/${t.expectedLegs}`);
+
+                rows += `<tr class="expandable" onclick="toggleDetail('${detailId}', this)">`;
+                cells.forEach((c, ci) => {
+                    rows += ci === 0
+                        ? `<td style="text-align: center; font-weight: bold;">${ekEsc(c)}</td>`
+                        : `<td>${ekEsc(c)}</td>`;
+                });
+                rows += '</tr>';
+
+                let detail = '<div style="padding: 10px;">';
+                detail += '<strong style="color: #ff66b3; font-size: 1.1em;">Chi tiết:</strong><br><br>';
+                detail += `<span class="detail-label">Gậy (chip):</span><span class="detail-content">${ekEsc(t.batonBib)}</span><br>`;
+                detail += `<span class="detail-label">Số lần đọc:</span><span class="detail-content">${t.readCount}</span><br>`;
+                if (t.note) {
+                    detail += `<span class="detail-label">Ghi chú:</span><span class="detail-content">${ekEsc(t.note)}</span><br>`;
+                }
+                detail += '<br><strong style="color: #ff66b3; font-size: 1em;">Từng lượt chạy:</strong><br>';
+                t.legs.forEach(leg => {
+                    const pace = ekLegPace(leg);
+                    const status = leg.durationMs != null ? ekDuration(leg.durationMs) : (leg.running ? 'Đang chạy' : '—');
+                    const label = `${leg.role} · ${leg.bib}${leg.name ? ' · ' + leg.name : ''}${leg.manual ? ' ✎' : ''}`;
+                    detail += `<span class="detail-label">${ekEsc(label)}:</span>`;
+                    detail += `<span class="detail-content"><strong>${ekEsc(status)}</strong>`;
+                    detail += `&nbsp;&nbsp;${ekEsc(ekClock(leg.startMs) || '—')} → ${ekEsc(ekClock(leg.endMs) || '—')}`;
+                    if (pace) detail += `&nbsp;&nbsp;Pace ${ekEsc(pace)}`;
+                    detail += '</span><br>';
+                });
+                detail += '</div>';
+                rows += `<tr id="${detailId}" class="detail-row" style="display: none;"><td colspan="${headers.length}">${detail}</td></tr>`;
+            });
+            return ekBuildTable(headers, rows);
+        }
+
+        /** Mọi VĐV của mọi đội: lượt đã có giờ xếp theo thời gian, còn lại (đang chạy / chưa có giờ) xếp sau. */
+        function ekCollectLegs(ek) {
+            const done = [];
+            const pending = [];
+            ek.teams.forEach(t => {
+                t.legs.forEach(leg => {
+                    (leg.durationMs != null ? done : pending).push(leg);
+                });
+            });
+            done.sort((a, b) => a.durationMs - b.durationMs);
+            return done.concat(pending);
+        }
+
+        function ekBuildIndividualTable(legs, genderFilter, teamFilter) {
+            const list = legs.filter(l => ekGenderMatches(l.gen, genderFilter)
+                && (!teamFilter || teamFilter === 'All' || l.teamName === teamFilter));
+            if (!list.length) {
+                return '<p style="text-align: center; padding: 20px;">Không có dữ liệu</p>';
+            }
+            const headers = ['Xếp hạng', 'BIB', 'Name', 'Gen', 'Đội', 'Distance', 'Lượt', 'Bắt đầu', 'Kết thúc', 'Thời gian', 'Pace'];
+            let rows = '';
+            let rank = 0;
+            list.forEach(leg => {
+                let rankText = '-';
+                if (leg.durationMs != null) {
+                    rank++;
+                    rankText = String(rank);
+                }
+                const timeText = leg.durationMs != null ? ekDuration(leg.durationMs) : (leg.running ? 'Đang chạy' : '');
+                const cells = [rankText, leg.bib, leg.name + (leg.manual ? ' ✎' : ''), leg.gen, leg.teamName || leg.teamId,
+                    leg.distance, leg.role, ekClock(leg.startMs), ekClock(leg.endMs), timeText, ekLegPace(leg)];
+                rows += '<tr>';
+                cells.forEach((c, ci) => {
+                    rows += ci === 0
+                        ? `<td style="text-align: center; font-weight: bold;">${ekEsc(c)}</td>`
+                        : `<td>${ekEsc(c)}</td>`;
+                });
+                rows += '</tr>';
+            });
+            return ekBuildTable(headers, rows);
+        }
+
+        function renderEkidenIndividualTables(legs, teamFilter) {
+            const set = (id, html) => {
+                const el = document.getElementById(id);
+                if (el) el.innerHTML = html;
+            };
+            set('table-3-overall', ekBuildIndividualTable(legs, 'Overall', teamFilter));
+            set('table-3-female', ekBuildIndividualTable(legs, 'Female', teamFilter));
+            set('table-3-male', ekBuildIndividualTable(legs, 'Male', teamFilter));
+        }
+
+        function renderEkidenResults(ek) {
+            ['loading-14', 'loading-3-overall', 'loading-3-female', 'loading-3-male'].forEach(id => {
+                const el = document.getElementById(id);
+                if (el) el.style.display = 'none';
+            });
+            const team14 = document.getElementById('table-14');
+            if (team14) team14.innerHTML = ekBuildTeamTable(ek);
+
+            const legs = ekCollectLegs(ek);
+            const prevTeamFilter = getAgeFilter('ekiden3');
+            window.tableSources.ekiden3 = { ekiden: true, legs };
+            const teamNames = new Set(legs.map(l => l.teamName));
+            window.ageGroupFilters.ekiden3 = teamNames.has(prevTeamFilter) ? prevTeamFilter : 'All';
+            injectAgeGroupControls(document.getElementById('race-3-age-anchor'), 'ekiden3',
+                legs.map(l => ({ athlete: { age: l.teamName } })));
+            renderEkidenIndividualTables(legs, getAgeFilter('ekiden3'));
         }
 
         function applyFirebaseEventData(firebaseData, eventKeyForLogic, displayName) {
@@ -2148,7 +2608,35 @@
             }
 
             const titleName = getEventDisplayName(firebaseData, displayName || eventKeyForLogic);
-            updateRaceName(titleName, eventKeyForLogic);
+            const isEkiden = isEkidenEvent(firebaseData, titleName + ' ' + eventKeyForLogic);
+            const modeKey = (isEkiden ? 'ekiden:' : 'result:') + eventKeyForLogic;
+            const modeChanged = window.__renderedModeKey !== modeKey;
+
+            if (isEkiden) {
+                // Ekiden: tính từ lượt đọc chip gậy (EKIDEN) theo EkidenCalculator, không dùng START/CPx.
+                const ek = computeEkidenFromFirebase(firebaseData);
+                const signature = JSON.stringify(ek.teams.map(t => [t.teamId, t.teamName, t.events, t.rank, t.note,
+                    t.readCount > 0, t.legs.map(l => [l.bib, l.name, l.gen, l.durationMs, l.running])]));
+                // Lượt đọc gậy đổ về liên tục: chỉ vẽ lại khi kết quả thật sự đổi để không mất tab/dòng đang mở.
+                if (!modeChanged && window.__ekidenSignature === signature) return;
+
+                updateRaceName(titleName, eventKeyForLogic, true, modeChanged);
+                if (modeChanged) {
+                    window.ageGroupFilters = {};
+                    window.tableSources = {};
+                }
+                if (!ek.teams.length) {
+                    throw new Error('Chưa có đội Ekiden nào (cần BIB dạng 12-T, 12-A, 12-B… trong Athletes)');
+                }
+                renderEkidenResults(ek);
+                window.__ekidenSignature = signature;
+                window.__renderedModeKey = modeKey;
+                return;
+            }
+
+            updateRaceName(titleName, eventKeyForLogic, false);
+            window.__renderedModeKey = modeKey;
+            window.__ekidenSignature = null;
 
             const convertedData = convertFirebaseDataToArray({ [eventKeyForLogic]: firebaseData });
 
@@ -2161,56 +2649,7 @@
             window.ageGroupFilters = {};
             window.tableSources = {};
 
-            const isEkiden = eventKeyForLogic.includes('EKIDEN') || eventKeyForLogic.includes('Ekiden')
-                || titleName.includes('EKIDEN') || titleName.includes('Ekiden');
-            console.log('applyFirebaseEventData - isEkiden:', isEkiden);
-
-            if (isEkiden) {
-                let race14Data = null;
-                let race3Data = null;
-
-                Object.keys(convertedData).forEach(distanceKey => {
-                    const distance = String(distanceKey).trim().toUpperCase();
-                    if (distance.includes('14.4') || distance.includes('14,4')) {
-                        race14Data = convertedData[distanceKey];
-                    } else if (distance.includes('3.6') || distance.includes('3,6')) {
-                        race3Data = convertedData[distanceKey];
-                    }
-                });
-
-                if (race14Data) {
-                    const loading14 = document.getElementById('loading-14');
-                    if (loading14) loading14.style.display = 'none';
-                    createTable(race14Data.data, 'table-14', 'Overall', race14Data.data,
-                               race14Data.metadata, race14Data.checkpoints, 'All', race14Data.cpDistancesCumulative);
-                }
-
-                if (race3Data) {
-                    const loading3Overall = document.getElementById('loading-3-overall');
-                    const loading3Female = document.getElementById('loading-3-female');
-                    const loading3Male = document.getElementById('loading-3-male');
-                    if (loading3Overall) loading3Overall.style.display = 'none';
-                    if (loading3Female) loading3Female.style.display = 'none';
-                    if (loading3Male) loading3Male.style.display = 'none';
-
-                    window.tableSources.ekiden3 = {
-                                    data: race3Data.data,
-                                    metadata: race3Data.metadata,
-                                    checkpoints: race3Data.checkpoints,
-                                    cpDistancesCumulative: race3Data.cpDistancesCumulative
-                                };
-                    window.ageGroupFilters.ekiden3 = 'All';
-                    injectAgeGroupControls(document.getElementById('race-3-age-anchor'), 'ekiden3', race3Data.metadata);
-
-                    const cpDist3 = race3Data.cpDistancesCumulative || {};
-                    createTable(race3Data.data, 'table-3-overall', 'Overall', race3Data.data,
-                               race3Data.metadata, race3Data.checkpoints, 'All', cpDist3);
-                                createTable(race3Data.data, 'table-3-female', 'Female', race3Data.data,
-                                           race3Data.metadata, race3Data.checkpoints, 'All', cpDist3);
-                                createTable(race3Data.data, 'table-3-male', 'Male', race3Data.data,
-                                           race3Data.metadata, race3Data.checkpoints, 'All', cpDist3);
-                }
-            } else {
+            {
                 const distances = Object.keys(convertedData);
                 if (distances.length === 0) {
                     throw new Error('Không tìm thấy dữ liệu cự ly');

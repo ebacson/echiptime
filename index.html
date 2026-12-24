@@ -737,7 +737,7 @@
         function refreshEkidenRace3Tables() {
             const src = window.tableSources.ekiden3;
             if (src && src.ekiden) {
-                renderEkidenIndividualTables(src.legs, getAgeFilter('ekiden3'));
+                renderEkidenIndividualTables(src.legs, 'All');
                 return;
             }
             if (!src || !src.data) return;
@@ -2588,14 +2588,13 @@
             const team14 = document.getElementById('table-14');
             if (team14) team14.innerHTML = ekBuildTeamTable(ek);
 
+            // Tab Cá Nhân: không có bộ lọc nhóm tuổi/đội (RTDB Ekiden không có nhóm tuổi);
+            // tìm theo tên đội bằng ô tìm kiếm (cột "Đội" nằm trong bảng).
+            const anchor = document.getElementById('race-3-age-anchor');
+            if (anchor) anchor.innerHTML = '';
             const legs = ekCollectLegs(ek);
-            const prevTeamFilter = getAgeFilter('ekiden3');
             window.tableSources.ekiden3 = { ekiden: true, legs };
-            const teamNames = new Set(legs.map(l => l.teamName));
-            window.ageGroupFilters.ekiden3 = teamNames.has(prevTeamFilter) ? prevTeamFilter : 'All';
-            injectAgeGroupControls(document.getElementById('race-3-age-anchor'), 'ekiden3',
-                legs.map(l => ({ athlete: { age: l.teamName } })));
-            renderEkidenIndividualTables(legs, getAgeFilter('ekiden3'));
+            renderEkidenIndividualTables(legs, 'All');
         }
 
         function applyFirebaseEventData(firebaseData, eventKeyForLogic, displayName) {

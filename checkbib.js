@@ -104,6 +104,7 @@
       firebaseLoadState = 'idle';
       showLoading(false);
       detachFirebaseListener();
+      hideEventPicker();
       updateMetaCounts();
       showStatus('Đăng nhập tài khoản BTC để tải danh sách VĐV', 'info');
       return;
@@ -156,6 +157,19 @@
       fixture: (params.get('fixture') || '').trim(),
       tag: (params.get('tag') || '').trim(),
     };
+  }
+
+  function eventRaceUid(data) {
+    const id = data && data.RACE_CONFIG && data.RACE_CONFIG.race_uid;
+    return id && String(id).trim() ? String(id).trim() : '';
+  }
+
+  function eventMatchesQuery(ev, query) {
+    const q = String(query || '').trim().toLowerCase();
+    if (!q) return false;
+    return String(ev.eventKey || '').trim().toLowerCase() === q
+      || String(ev.displayName || '').trim().toLowerCase() === q
+      || String(ev.raceUid || '').trim().toLowerCase() === q;
   }
 
   function getEventDisplayName(data, fallbackKey) {
@@ -219,6 +233,21 @@
     }
   }
 
+  const REMEMBERED_EVENT_KEY = 'echiptime.checkbib.eventPath';
+
+  function readRememberedEvent() {
+    try { return localStorage.getItem(REMEMBERED_EVENT_KEY) || ''; } catch (_) { return ''; }
+  }
+
+  function rememberEvent(dbPath) {
+    try { localStorage.setItem(REMEMBERED_EVENT_KEY, dbPath || ''); } catch (_) {}
+  }
+
+  function hideEventPicker() {
+    const wrap = document.getElementById('event-picker-wrap');
+    if (wrap) wrap.style.display = 'none';
+  }
+
   function renderEventPicker(events, selectedPath) {
     const wrap = document.getElementById('event-picker-wrap');
     const select = document.getElementById('event-picker');
@@ -231,12 +260,29 @@
     select.innerHTML = events.map((ev) => {
       const label = ev.displayName || ev.eventKey.replace(/_/g, ' ');
       const selected = ev.dbPath === selectedPath ? ' selected' : '';
-      return `<option value="${ev.dbPath}"${selected}>${label}</option>`;
+      return `<option value="${escapeHtml(ev.dbPath)}"${selected}>${escapeHtml(label)}</option>`;
     }).join('');
     select.onchange = () => {
       const chosen = events.find((e) => e.dbPath === select.value);
-      if (chosen) loadFromFirebase(chosen.uid, chosen.eventKey, chosen.displayName);
+      if (chosen) switchEvent(chosen);
     };
+  }
+
+  function switchEvent(chosen) {
+    rememberEvent(chosen.dbPath);
+    clearAthleteCard();
+    lastLookupTag = '';
+    const manual = document.getElementById('manual-tag');
+    if (manual) manual.value = '';
+    showLoading(true);
+    showStatus(`Đang tải giải ${chosen.displayName || chosen.eventKey}...`, 'info');
+    loadFromFirebase(chosen.uid, chosen.eventKey, chosen.displayName).catch((err) => {
+      firebaseLoadState = 'error';
+      showLoading(false);
+      updateMetaCounts();
+      showStatus(err.message || 'Lỗi tải dữ liệu', 'error');
+      console.error(err);
+    });
   }
 
   async function discoverEvents() {
@@ -255,6 +301,7 @@
         found.push({
           uid: '',
           eventKey: rootKey,
+          raceUid: eventRaceUid(node),
           dbPath: firebaseKeySanitize(rootKey),
           displayName: getEventDisplayName(node, rootKey),
         });
@@ -267,6 +314,7 @@
           found.push({
             uid: rootKey,
             eventKey,
+            raceUid: eventRaceUid(eventNode),
             dbPath: buildEventDbPath(rootKey, eventKey),
             displayName: getEventDisplayName(eventNode, eventKey),
           });
@@ -289,43 +337,40 @@
         displayName: qp.fixture.replace(/_/g, ' '),
       };
     }
-    if (effectiveUid && qp.event) {
-      return {
-        uid: effectiveUid,
-        eventKey: qp.event,
-        dbPath: buildEventDbPath(effectiveUid, qp.event),
-        displayName: qp.event.replace(/_/g, ' '),
-      };
-    }
-    if (qp.event && !effectiveUid) {
-      return {
+    const all = await discoverEvents();
+    const pool = effectiveUid
+      ? all.filter((e) => !e.uid || e.uid === effectiveUid || firebaseKeySanitize(e.uid) === firebaseKeySanitize(effectiveUid))
+      : all;
+
+    // Link có ?event=: chọn sẵn giải đó nhưng vẫn cho đổi sang giải khác
+    if (qp.event) {
+      const matched = pool.find((e) => eventMatchesQuery(e, qp.event))
+        || all.find((e) => eventMatchesQuery(e, qp.event));
+      if (matched) {
+        renderEventPicker(pool.includes(matched) ? pool : [matched, ...pool], matched.dbPath);
+        return matched;
+      }
+      const fallback = {
         uid: '',
         eventKey: qp.event,
         dbPath: firebaseKeySanitize(qp.event),
         displayName: qp.event.replace(/_/g, ' '),
       };
+      renderEventPicker([fallback, ...pool], fallback.dbPath);
+      return fallback;
     }
 
-    const all = await discoverEvents();
     if (all.length === 0) {
       throw new Error('Không tìm thấy giải chạy. Đăng nhập hoặc thêm ?event=... vào URL.');
     }
-
-    if (effectiveUid && !qp.event) {
-      const forUid = all.filter(
-        (e) => e.uid === effectiveUid || firebaseKeySanitize(e.uid) === firebaseKeySanitize(effectiveUid)
-      );
-      if (forUid.length === 0) {
-        throw new Error('Không có giải nào cho tài khoản đã đăng nhập. Tạo giải trên app iOS trước.');
-      }
-      if (forUid.length === 1) return forUid[0];
-      renderEventPicker(forUid, forUid[0].dbPath);
-      return forUid[0];
+    if (pool.length === 0) {
+      throw new Error('Không có giải nào cho tài khoản đã đăng nhập. Tạo giải trên app iOS trước.');
     }
 
-    if (all.length === 1) return all[0];
-    renderEventPicker(all, all[0].dbPath);
-    return all[0];
+    const remembered = readRememberedEvent();
+    const chosen = pool.find((e) => e.dbPath === remembered) || pool[0];
+    renderEventPicker(pool, chosen.dbPath);
+    return chosen;
   }
 
   function pickField(raw, keys) {
